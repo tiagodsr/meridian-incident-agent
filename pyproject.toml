@@ -1,0 +1,31 @@
+[project]
+name = "meridian-incident-agent"
+version = "0.1.0"
+description = "Incident-response agents for the Meridian Exchange simulator (LangGraph)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "langgraph>=1.0",
+    "langchain>=1.0",
+    "langchain-openai>=1.0",
+    "langchain-mcp-adapters>=0.1",
+    "langgraph-checkpoint-sqlite>=2.0",
+    "langfuse>=3.0",
+    "pydantic>=2.0",
+    "python-dotenv>=1.0",
+    # Course package that ships the `meridian` simulator (pinned, never edited here).
+    "gen-ai-course @ git+https://github.com/tiagodsr/gen-ai-course@090dde4",
+]
+
+[project.scripts]
+mia = "incident_agent.runner:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/incident_agent"]
