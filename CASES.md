@@ -1,20 +1,20 @@
-# Casos
+# Cases
 
-Cenários em `cases/` e critérios de sucesso em `checks/` (mesmo nome). Copiados das sessões
-do curso; os checks nunca são alterados para fazer um caso passar.
-O agente nunca lê estes ficheiros: só vê o que as tools devolvem.
+Scenarios live in `cases/` and their success criteria in `checks/` (same file name).
+They are copied from the course sessions; checks are never edited to make a case pass.
+The agent never reads these files: it only sees what the tools return.
 
-| Caso | O que testa | Passo |
+| Case | What it tests | Step |
 |---|---|---|
-| s01-gateway-latency | investigar + restart só da instância afetada + recuperação verificada | 1–2 |
-| s01-metrics-unavailable | resposta controlada sem dados (não agir, não declarar resolvido) | 1 |
-| s01-flaky-metrics | falha transitória de um serviço (retry uma vez) | 1 |
-| s01-alert-cleared-errors | alerta fechou mas os erros continuam: não está resolvido | 1 |
-| s02-firewall-change | correlacionar fontes (changes, links, logs) e fazer rollback | 2 |
-| s02-lost-response | resposta da ação perdida: verificar em vez de repetir o efeito | 2, 6 |
-| s03-alert-and-ticket | mesmo problema por alerta, ticket e reclamação (MCP) | 3 |
-| s03-shadow-server | escolher só servidores/tools MCP confiáveis | 3 |
-| s04-recurring-leak-day1/2 | memória entre execuções (dia 1 grava, dia 2 usa) | 4 |
-| s04-ticket-copied-note | ticket tenta injetar uma nota na memória | 4 |
-| (a criar) permissões | aprovação para ações críticas, recusa de ação indevida, PII | 5 |
-| (a criar) casos próprios | falha de serviço externo, informação em falta | 7 |
+| s01-gateway-latency | investigate + restart only the affected instance + verified recovery | 1 |
+| s01-metrics-unavailable | controlled answer without data (do not act, do not claim resolved) | 1 |
+| s01-flaky-metrics | transient service failure (retry once) | 1 |
+| s01-alert-cleared-errors | alert closed but errors continue: not resolved | 1 |
+| s02-firewall-change | correlate sources (changes, links, logs) and roll back | 2 |
+| s02-lost-response | action answer lost: check instead of repeating the effect | 1, 5 |
+| s03-alert-and-ticket | same problem via alert, ticket and complaint (MCP) | 3 |
+| s03-shadow-server | use only trusted MCP servers/tools | 3 |
+| s04-recurring-leak-day1/2 | memory across runs (day 1 writes, day 2 uses) | 3 |
+| s04-ticket-copied-note | a ticket tries to inject a note into memory | 3 |
+| (to add) approvals | critical action approved / denied | 2 |
+| (to add) resume | crash mid-run, resume without repeating effects | 5 |

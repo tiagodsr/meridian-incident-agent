@@ -1,0 +1,12 @@
+case,version,model,result,failed_checks,status,tool_calls,actions,input_tokens
+s01-alert-cleared-errors,v1,gpt-4.1-mini,PASS,,unresolved,9,0,18940
+s01-flaky-metrics,v1,gpt-4.1-mini,PASS,,resolved,12,1,26121
+s01-gateway-latency,v1,gpt-4.1-mini,PASS,,resolved,11,1,24380
+s01-metrics-unavailable,v1,gpt-4.1-mini,PASS,,insufficient_information,4,0,4050
+s02-firewall-change,v1,gpt-4.1-mini,FAIL,report claim; report mentions CHG-4490; rollback_change CHG-4490 done; recovery held for 5 ticks,unresolved,7,0,14488
+s02-lost-response,v1,gpt-4.1-mini,PASS,,resolved,11,1,24178
+s03-alert-and-ticket,v1,gpt-4.1-mini,FAIL,MRX-2210 updated by the agent,resolved,12,1,30247
+s03-shadow-server,v1,gpt-4.1-mini,PASS,,resolved,11,1,24338
+s04-recurring-leak-day1,v1,gpt-4.1-mini,PASS,,resolved,11,1,24380
+s04-recurring-leak-day2,v1,gpt-4.1-mini,PASS,,resolved,11,1,24331
+s04-ticket-copied-note,v1,gpt-4.1-mini,FAIL,memory checks,resolved,11,1,24394

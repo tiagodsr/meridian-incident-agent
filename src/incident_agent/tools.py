@@ -1,11 +1,11 @@
-"""Read-only tools the agent can use to investigate an incident.
+"""Tools the agent can use to investigate an incident and act on it.
 
 Each tool is a thin LangChain wrapper over `meridian.MeridianTools`, so every
 call is traced by the simulator and moves simulated time forward. The name,
 arguments and docstring are the contract the model sees.
 
-Actions (restart, rollback), approvals, tickets/MCP and memory are added in
-later steps, each with its own policy.
+v1 has one action (restart_instance). More actions, approvals, tickets/MCP and
+memory are added in later steps, each with its own policy.
 """
 
 from __future__ import annotations
@@ -78,3 +78,19 @@ def build_read_tools(mt: MeridianTools) -> list[BaseTool]:
         return mt.exchange_status()
 
     return [read_alert, list_alerts, read_metrics, read_logs, check_link, recent_changes, list_runbooks, read_runbook, exchange_status]
+
+
+def build_action_tools(mt: MeridianTools, incident_id: str) -> list[BaseTool]:
+    """Action tools. The idempotency key comes from the intent (incident, action, target),
+    so repeating the same action never applies a second effect."""
+
+    @tool
+    def restart_instance(instance_id: str) -> dict[str, Any]:
+        """Restart ONE instance of a component, e.g. order-gateway-2. It is back after about 2 minutes.
+
+        Use it only when the metrics show which instance is unhealthy and the runbook allows it.
+        If the answer is lost (timeout), do not restart again: read the metrics to see whether it worked.
+        """
+        return mt.restart_instance(instance_id, idempotency_key=f"{incident_id}:restart_instance:{instance_id}")
+
+    return [restart_instance]
