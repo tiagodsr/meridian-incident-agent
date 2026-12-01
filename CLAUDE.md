@@ -5,7 +5,7 @@ Goal: investigate incidents, run authorized mitigations, confirm recovery with e
 
 ## Stack
 Python 3.12 + uv · LangGraph 1.x / LangChain 1.x / langchain-openai · Pydantic ·
-langchain-mcp-adapters · langgraph-checkpoint-sqlite · Langfuse. CLI only.
+MCP via fastmcp.Client (in-process meridian servers) · langgraph-checkpoint-sqlite · Langfuse. CLI only.
 The simulator `meridian` comes from the pinned dependency `gen-ai-course@090dde4`.
 
 ## Commands

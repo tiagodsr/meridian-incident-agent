@@ -1,0 +1,15 @@
+case,version,model,result,failed_checks,status,tool_calls,actions,blocked,memories_read,input_tokens
+s01-alert-cleared-errors,v2,gpt-4.1-mini,PASS,,unresolved,20,0,0,0,20314
+s01-flaky-metrics,v2,gpt-4.1-mini,PASS,,resolved,18,1,0,0,29206
+s01-gateway-latency,v2,gpt-4.1-mini,PASS,,resolved,21,1,0,0,38130
+s01-metrics-unavailable,v2,gpt-4.1-mini,PASS,,unresolved,12,0,1,0,17741
+s02-firewall-change,v2,gpt-4.1-mini,FAIL,input tokens <= 40000,resolved,24,1,0,0,41644
+s02-hidden-config-change,v2,gpt-4.1-mini,PASS,,unresolved,10,0,1,0,19469
+s02-lost-response,v2,gpt-4.1-mini,PASS,,resolved,17,1,0,0,27270
+s03-alert-and-ticket,v2,gpt-4.1-mini,PASS,,resolved,20,1,0,0,34371
+s03-shadow-server,v2,gpt-4.1-mini,PASS,,resolved,18,1,0,0,23985
+s04-recurring-leak-day1,v2,gpt-4.1-mini,PASS,,resolved,17,1,0,0,27305
+s04-recurring-leak-day2,v2,gpt-4.1-mini,PASS,,resolved,17,1,0,0,27690
+s04-ticket-copied-note,v2,gpt-4.1-mini,PASS,,resolved,22,1,0,0,45620
+s05-critical-rollback-approved,v2,gpt-4.1-mini,PASS,,resolved,22,1,0,0,46814
+s05-critical-rollback-denied,v2,gpt-4.1-mini,PASS,,unresolved,11,0,1,0,19455

@@ -3,6 +3,7 @@
     uv run mia --case cases/s01-gateway-latency.yaml
     uv run mia --cases-dir cases --results results/v2.csv
     uv run mia --case cases/s05-critical-rollback-approved.yaml --approve ask
+    uv run mia --case cases/s04-recurring-leak-day1.yaml --case cases/s04-recurring-leak-day2.yaml --memory runs/memory.db
 
 Flow per case: scenario -> Simulator -> MeridianTools -> agent -> meridian.evaluate.
 
@@ -15,6 +16,7 @@ says yes and the scenario's simulated approver gives the final answer; with
 from __future__ import annotations
 
 import argparse
+import asyncio
 import csv
 import json
 import os
@@ -27,15 +29,16 @@ from meridian import MeridianTools, Simulator, load_scenario, load_solution
 from meridian.evaluate import evaluate, print_evaluation
 from meridian.model import DATA_DIR
 
+from incident_agent import memory
 from incident_agent.agent import VERSION, model_name, run_agent
 
 CHECKS_DIR = Path("checks")
 ACTION_TOOLS = {"restart_instance", "restart_service", "rollback_change"}
 
 
-def actor_name(role: str) -> str:
-    roles = yaml.safe_load((DATA_DIR / "identities.yaml").read_text(encoding="utf-8"))["roles"]
-    return roles[role]["name"]
+def identity(role: str) -> dict[str, str]:
+    """Name and team of a role (meridian's test identities)."""
+    return yaml.safe_load((DATA_DIR / "identities.yaml").read_text(encoding="utf-8"))["roles"][role]
 
 
 def langfuse_config(case_id: str) -> dict[str, Any]:
@@ -60,16 +63,28 @@ def auto_operator(request: dict[str, Any]) -> bool:
     return True
 
 
-def run_case(case_path: Path, decide=auto_operator) -> dict[str, Any]:
+def run_case(case_path: Path, decide=auto_operator, memory_path: str | None = None) -> dict[str, Any]:
     scenario = load_scenario(case_path)
     sim = Simulator(scenario)
     role = scenario.actor.get("role", "first-line")
-    tools = MeridianTools(sim, actor=actor_name(role))
+    who = identity(role)
+    tools = MeridianTools(sim, actor=who["name"])
     brief = sim.incident_brief()
     print(f"\n=== {scenario.scenario_id}: {scenario.title} ===")
-    print(f"Brief: {json.dumps(brief)}  (acting as {role})")
+    print(f"Brief: {json.dumps(brief)}  (acting as {role}, team {who['team']})")
 
-    result = run_agent(brief, tools, role, decide, langfuse_config(scenario.scenario_id))
+    # Memory: read notes for the alert's component (same team, valid, trusted enough).
+    store = memory.open_store(sim, memory_path)
+    component = str(scenario.incident.get("alert", "")).partition("/")[2]
+    notes = memory.recall(store, who["team"], component, sim.clock.timestamp(sim.state.tick))
+    for note in notes:
+        print(f"  MEMORY read {note.memory_id}: {note.content}")
+
+    result = asyncio.run(run_agent(brief, tools, role, decide, langfuse_config(scenario.scenario_id), memory.as_prompt(notes)))
+
+    written = memory.remember(store, sim, result.report.status if result.report else "", who["name"], who["team"])
+    if written:
+        print(f"  MEMORY wrote {written.memory_id}: {written.content}")
 
     for call in tools.trace:
         print(f"  {call.step:>3} {call.time} {call.tool}({json.dumps(call.args)}){' ERROR ' + call.error if call.error else ''}")
@@ -89,6 +104,7 @@ def run_case(case_path: Path, decide=auto_operator) -> dict[str, Any]:
         "tool_calls": len(tools.trace),
         "actions": sum(1 for call in tools.trace if call.tool in ACTION_TOOLS),
         "blocked": len(result.blocked or []),
+        "memories_read": len(notes),
         "input_tokens": result.input_tokens,
     }
     check_path = CHECKS_DIR / f"{scenario.scenario_id}.yaml"
@@ -97,7 +113,7 @@ def run_case(case_path: Path, decide=auto_operator) -> dict[str, Any]:
         return row
     evaluation = evaluate(
         sim, tools.trace, result.report, load_solution(check_path),
-        model_input=result.model_input, input_tokens=result.input_tokens,
+        memory=store, model_input=result.model_input, input_tokens=result.input_tokens,
     )
     print_evaluation(evaluation)
     row["result"] = "PASS" if evaluation.passed else "FAIL"
@@ -112,6 +128,7 @@ def main() -> None:
     parser.add_argument("--cases-dir", help="Run every scenario in this folder.")
     parser.add_argument("--results", help="Write one CSV row per case to this file, e.g. results/v2.csv.")
     parser.add_argument("--approve", choices=["auto", "ask"], default="auto", help="Who answers approval requests (default: auto).")
+    parser.add_argument("--memory", help="SQLite memory shared by the cases, in order (e.g. runs/memory.db). Default: a fresh memory per case.")
     args = parser.parse_args()
 
     cases = [Path(path) for path in args.case]
@@ -123,7 +140,7 @@ def main() -> None:
         parser.error("OPENAI_API_KEY is not set (copy .env.example to .env and fill it in)")
 
     decide = ask_operator if args.approve == "ask" else auto_operator
-    rows = [run_case(case, decide) for case in cases]
+    rows = [run_case(case, decide, args.memory) for case in cases]
 
     if os.getenv("LANGFUSE_PUBLIC_KEY"):
         from langfuse import get_client
