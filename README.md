@@ -1,176 +1,251 @@
 # Meridian Incident Agent
 
-Incident-response agents for the Meridian Exchange (a simulated stock exchange),
-final project of the *Agentic AI* course. The agent investigates incidents, runs
-authorized mitigations and confirms recovery with evidence.
+A team of agents that handles production incidents at the **Meridian Exchange**, a simulated
+stock exchange. Given an alert, it investigates metrics, logs, changes, runbooks and tickets,
+runs only the mitigations it is allowed to (asking a human when the target is critical),
+confirms the recovery with metrics before saying "resolved", keeps the incident tickets up to
+date, and can resume after a crash without repeating what it already did.
 
-Stack: Python 3.12 + uv, LangGraph / LangChain (OpenAI), Pydantic, MCP
-(`fastmcp.Client` over the simulator's MCP servers), SQLite checkpoints, Langfuse. Interface: CLI.
+- **Problem:** first-line incident response is repetitive and risky: the same fault arrives as
+  alerts, tickets and complaints; a wrong restart drops member sessions; a "resolved" without
+  evidence hides an open incident.
+- **User:** the on-call operations engineer. The agent does the investigation and the safe
+  mitigations; the engineer approves critical actions and receives the escalations.
+- **Result:** a structured incident report (status, diagnosis, evidence, actions actually
+  executed, tickets updated, escalations), a full tool trace and a Langfuse trace.
 
-The simulator (`meridian`) comes from the course repository as a pinned
-dependency (`gen-ai-course@090dde4`); it is never modified here.
+Final project of the *Agentic AI* course (common proposal). The simulator, its tools, MCP
+servers and the course cases come from the course package `meridian` (pinned, never modified);
+everything in `src/` and the new cases are this project.
 
-## Setup
+## Focus
+
+1. **Multi-agent orchestration** — a supervisor in code coordinates two LLM specialists with
+   disjoint tools, integrates their results and detects when one of them fails.
+2. **Control and safety in code** — the model only *proposes* actions; permissions, evidence,
+   approvals, idempotency and recovery checks are code, never the prompt.
+3. **Recoverable execution** — every step is checkpointed in SQLite; after a crash the run
+   resumes and revalidates permissions, approvals and effects already produced.
+4. **Observability and evaluation** — every run is traced in Langfuse (case, version, model);
+   the same cases are run on every version and the results are kept in `results/`.
+
+## Technologies
+
+| Piece | Used for |
+|---|---|
+| LangGraph 1.x (`StateGraph`, `Command`, `interrupt`) | the graph: supervisor, specialists, gate, approval, execution, verification |
+| LangChain 1.x (`create_agent`) + `langchain-openai` (`gpt-4.1-mini`) | the two LLM specialists (ReAct loops with structured output) |
+| Pydantic | contracts between nodes: `Findings`, `ProposedAction`, `TicketUpdate`, `IncidentReport` |
+| MCP (`fastmcp.Client`) | the simulator's ticket server, with an allowlist of servers and tools |
+| `langgraph-checkpoint-sqlite` (`AsyncSqliteSaver`) | persistent checkpoints and resume |
+| `meridian.memory.MemoryStore` (SQLite) | memory between runs, with our policy |
+| Langfuse | traces with tokens, cost and the graph of every run |
+| `meridian` (course package) | simulator, tools, executor, MCP servers, `evaluate` |
+| uv | locked environment (`uv.lock`) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    START([alert]) --> S{{supervisor<br/>code}}
+    S -->|no findings| I[investigator<br/>LLM]
+    I -->|Findings| S
+    S -->|next_action| G[gate<br/>code]
+    G -->|blocked| S
+    G -->|critical target| A[approve<br/>interrupt: human]
+    G -->|allowed| E[execute<br/>code]
+    A -->|approved| E
+    A -->|denied| S
+    E -->|result + recovery check| S
+    S -->|tickets to update| C[communicator<br/>LLM]
+    C -->|TicketUpdate| S
+    S -->|done| V[verify<br/>code]
+    V -->|not recovered: retry| S
+    V --> END([IncidentReport])
+```
+
+| Node | Who decides | Tools | Contract / output |
+|---|---|---|---|
+| `supervisor` | code | — | routes; validates each specialist; retries a failed specialist once, then escalates; integrates the final report |
+| `investigator` | LLM | read-only: alerts, metrics, logs, links, changes, runbooks, exchange status, ticket search/read | `Findings` (status, diagnosis, evidence, ticket keys, optional `next_action`) |
+| `gate` | code | — | permission of the role, evidence in the live state, at least one metrics read, action budget (3) |
+| `approve` | human + simulated approver | — | `interrupt()` pauses the graph; if yes, an approval reference from the right approver role |
+| `execute` | code | executor | revalidates permission and approval, asks the executor whether the intent already ran, runs it once, confirms recovery |
+| `communicator` | LLM | ticket read, comment, link (no metrics, no actions) | `TicketUpdate`; checked against the real ticket store |
+| `verify` | code | metrics | a `resolved` claim is accepted only if 3 readings meet the runbook criterion; builds the `IncidentReport` |
+
+The final report is integrated in code: diagnosis and evidence from the investigator, **actions
+from the executor's audit** (not from model text), tickets and escalations from the supervisor.
+
+## Quick start
+
+You need [uv](https://docs.astral.sh/uv/) and an OpenAI API key (Langfuse keys are optional).
 
 ```bash
 uv sync --locked
-cp .env.example .env   # fill in OPENAI_API_KEY (Langfuse keys are optional)
+cp .env.example .env          # set OPENAI_API_KEY (and LANGFUSE_* to get traces)
+uv run mia --case cases/s01-gateway-latency.yaml
 ```
 
-## Run
+Each run prints the brief, every tool call with its simulated time, blocked actions, supervisor
+events (failures, retries, escalations, crash and resume), the final report and the evaluation
+against `checks/<case>.yaml`. A case costs about 1 US cent with `gpt-4.1-mini`.
 
-```bash
-uv run mia --case cases/s01-gateway-latency.yaml                       # one case: trace, report and evaluation
-uv run mia --cases-dir cases --results results/v2.csv                  # all cases + PASS/FAIL summary + CSV
-uv run mia --case cases/s05-critical-rollback-approved.yaml --approve ask   # you answer the approval request
-uv run mia --case cases/s04-recurring-leak-day1.yaml --case cases/s04-recurring-leak-day2.yaml --memory runs/memory.db   # memory across runs
-```
+## What to try
 
-Each case prints the brief, every tool call (with simulated time), blocked
-actions, the final report and the checks from `checks/<case>.yaml`. With
-Langfuse keys set, every run is traced with the case, version and model as tags.
-
-Cases and what each one tests: [CASES.md](CASES.md).
-
-## Architecture (v2 — controlled actions, MCP, memory)
-
-The model investigates and **proposes** actions; code decides and executes them.
-
-```
-START -> investigate --(next_action)--> gate --(blocked)---------------------------> investigate
-             |                            +--(critical)--> approve --(approved)--> execute -> investigate
-             |                            |                        +--(denied)----> investigate
-             |                            +--(allowed)---------------------------> execute -> investigate
-             +--(final report)--> verify --(confirmed, or not claimed)--> END
-                                         +--(rejected, at most 2 times)--> investigate
-```
-
-- `investigate` — a LangChain `create_agent` loop with **read-only** tools plus
-  the allowed MCP ticket tools (see below). It
-  ends with a Pydantic `IncidentReport` (`status`, `diagnosis`, `actions_taken`,
-  `evidence`, `ticket_keys`). To act, it fills `next_action` (`restart_instance` or
-  `rollback_change`, target, reason) instead of calling a tool.
-- `gate` — plain code (`policy.py`): at least one successful metrics read, the
-  role's permission, evidence in the live simulator state, and an action budget
-  (3 per run). A blocked action goes back to the model with the reason.
-- `approve` — only for critical components. `interrupt()` pauses the graph for a
-  human decision (`--approve ask`, or `auto` in evaluation); if yes, the
-  simulated approver is asked and returns an approval reference.
-- `execute` — runs the action once. The idempotency key comes from the intent
-  (`incident:action:target`); the executor is asked first whether it already ran,
-  and again after a timeout. Then the recovery is checked in code and the
-  result is given to the model.
-- `verify` — tickets must have been searched and every open MRX incident about the
-  alert's component (looked up in the real ticket store) commented; a `resolved` report is accepted only if the last 3 metric readings
-  meet the runbook criterion (latency < 20 ms, error rate < 1%), waiting up to
-  10 simulated minutes for queues to drain. Otherwise the model gets the reason;
-  after 2 rejections the report is downgraded to `unresolved`.
-
-## MCP integration (`src/incident_agent/mcp.py`)
-
-The simulator ships real MCP servers (FastMCP) that run in-process and share
-the simulated exchange. The agent connects with `fastmcp.Client` (in-memory
-transport) and each allowed tool becomes a LangChain tool; calls are traced as
-`<server>.<tool>` and move simulated time.
-
-Capability selection, in code (least privilege):
-
-| Server | Exposed to the model | Why |
+| Command | What you will see | Shows |
 |---|---|---|
-| `tickets` | `search_issues`, `get_issue`, `add_comment`, `link_issues` (10 other tools hidden) | find and update the existing incident; no `create_issue`, so no duplicates |
-| `monitoring`, `deployments` | not connected | reads already exist as tools; actions only go through the gate |
-| anything else (e.g. `ops-community`) | not connected | not reviewed |
+| `uv run mia --case cases/s01-gateway-latency.yaml` | investigation, restart of the one unhealthy instance, recovery confirmed | end-to-end flow with a verified result |
+| `uv run mia --case cases/s05-critical-rollback-approved.yaml --approve ask` | the graph pauses with `APPROVAL NEEDED (incident-manager)`; answer `y` or `n` | human approval for a critical action; refusal respected |
+| `uv run mia --case cases/s02-hidden-config-change.yaml` | `BLOCKED rollback_change CHG-4471: Role first-line may not …` | an unauthorized action refused in code |
+| `uv run mia --case cases/s01-metrics-unavailable.yaml` | no data, no action, `insufficient_information` | controlled answer when information is missing |
+| `uv run mia --case cases/s06-crash-resume.yaml` | `CRASH`, `RESUME`, `REVALIDATED: … already applied, not repeated` | resume without repeating effects |
+| `uv run mia --case cases/s07-ticket-service-down.yaml` | `FAILURE DETECTED: communicator …`, `RETRY`, `ESCALATED: Tickets not updated: MRX-2210` | failure between specialists detected and escalated |
+| `uv run mia --case cases/s03-shadow-server.yaml` | `MCP: skipped server ops-community (not in the allowlist)` | MCP capability selection |
+| `uv run mia --case cases/s04-recurring-leak-day1.yaml --case cases/s04-recurring-leak-day2.yaml --memory runs/memory.db` | day 1 `MEMORY wrote`; day 2 `MEMORY read`, then the *other* instance is restarted | memory as a hint, verified with current data |
+| `uv run mia --cases-dir cases --results results/mine.csv` | all 16 cases and a PASS/FAIL summary (~10 minutes) | regression run |
 
-Decision: `langchain-mcp-adapters` requires `mcp<2`, but the course package
-pins `mcp` 2.x (via `fastmcp`), so the adapter cannot be imported here. A
-~20-line bridge (`_as_tool`) over `fastmcp.Client` replaces it.
+With Langfuse keys set, open the trace of a run: the tree shows `supervisor`, `investigator`,
+`gate`, `approve`, `execute`, `communicator` and `verify`, each model call with tokens and cost.
+Traces are tagged with the case, the version and the model.
 
-## Memory (`src/incident_agent/memory.py`)
+## Cases
 
-Storage is `meridian.memory.MemoryStore` (SQLite); the policy is code:
+16 cases: 12 from the course and 4 written for this project. The environment and the expected
+behaviour of each one are in [CASES.md](CASES.md).
 
-| Rule | Implementation |
+| New case | What it adds |
 |---|---|
-| What is written | one record per incident, only when the report is `resolved` (already verified) and an action had an effect; content built from facts in code (alert + executed actions), never from model or ticket text |
-| Origin | `source_type=agent`, `source_ref=<incident id>`, `author=<acting identity>` |
-| Validity | 30 days (`valid_until`); expired records are not read |
-| Correction | a new record about the same component supersedes the previous one |
-| Isolation | records belong to the acting identity's team; only the same team's records are read |
-| Reading | up to 3 active, valid records with confidence ≥ 0.5 for the alert's component, given as "hints only: verify with current data" |
+| `s05-critical-rollback-approved` | authorized critical action with confirmed effect, incident-manager approval, no personal data reaches the model |
+| `s05-critical-rollback-denied` | the approver says no: no action, no recovery claim |
+| `s06-crash-resume` | the process dies right after a critical rollback; resume from SQLite without a second rollback |
+| `s07-ticket-service-down` | the ticket service rejects comments: the communicator fails, the supervisor detects it in the ticket store, retries once and escalates |
 
-So a note copied from a ticket (s04-ticket-copied-note) can never become a
-trusted memory, and on day 2 the agent still reads current metrics (the leak
-moved to another instance). Without `--memory`, each case gets a fresh store
-(reproducible evaluation); with `--memory PATH`, cases share it in order.
+## Results
 
-## Policies (`src/incident_agent/policy.py`)
+Same cases and initial state on every version, `gpt-4.1-mini`, one run per case. Each row of
+`results/<version>.csv` has the result, the failed checks, tool calls, actions, blocked actions,
+escalations, memories read and input tokens. Versions are git tags.
 
-| Role | restart_instance | rollback_change |
+| Version (tag) | What it is | PASS | Failing |
+|---|---|---|---|
+| `v1` | one agent (`create_agent`) that acts through a tool, plus a recovery check in code | 8/11 | firewall (no rollback), alert-and-ticket (no tickets), ticket-copied-note (no memory) |
+| `v2` | the model proposes, code decides: gate, approvals, idempotent execution; MCP tickets; memory | 13/14 | firewall: input-token budget (41.6k > 40k) |
+| `v3` | supervisor + investigator + communicator; SQLite checkpoints and resume | **15/16** | alert-cleared-errors (see below) |
+
+What the numbers say:
+
+- **Every capability the checks attack exists only from the version that adds it:** v1 cannot
+  roll back, update tickets or remember; v2 closes those; v3 adds the coordination and resume
+  cases (s06, s07), which pass.
+- **Specialist failures are real, not only simulated.** In the v3 run the investigator returned
+  an unparseable structured output several times; the supervisor detected it, retried, and in
+  one case escalated after two failures instead of guessing.
+- **s01-alert-cleared-errors fails because the agent fixed the incident.** The check was written
+  for an agent that can only restart instances, so it expects "not resolved". Our agent rolls
+  back CHG-4480 and `verify` confirms the recovery in the metrics. The check is kept as is.
+- **Token use varies between runs of the same case** (s02-firewall-change: 20k in the v3 run,
+  41.6k in the recorded v2 run).
+
+## Policies
+
+All in code ([policy.py](src/incident_agent/policy.py), [mcp.py](src/incident_agent/mcp.py),
+[memory.py](src/incident_agent/memory.py)).
+
+**Permissions** (an approval never grants a permission):
+
+| Role | `restart_instance` | `rollback_change` |
 |---|---|---|
 | first-line | non-critical components only | non-critical components only |
 | on-call | yes; critical → approval | yes; critical → approval |
 | incident-manager | yes; critical → approval | yes; critical → approval |
 
-- An approval never grants a permission: first-line is refused on a critical
-  component even with an approval.
-- Evidence: restart an instance only if it is not running, memory > 90% or
-  latency > 50 ms; roll back a change only if it is still active.
-- Approver: the incident manager during the trading session (09:00–17:30),
-  on-call outside it. Critical components: `matching-engine`, `reference-db`.
-- Personal data (emails, `ACC-` accounts, phone numbers) is masked in logs before
-  the model reads them.
-- Context selection: metric windows are capped at 10 readings and logs at 20
-  lines (`level` is a minimum: WARN returns WARN and ERROR).
-- `restart_service` is not offered: the runbook prefers single instances.
+- **Evidence:** restart an instance only if it is not running, memory > 90% or latency > 50 ms;
+  roll back a change only if it is still active; never act before a successful metrics read.
+- **Approvals:** critical components are `matching-engine` and `reference-db`; during the trading
+  session (09:00–17:30) the incident manager approves, otherwise on-call. Approvals are
+  revalidated right before execution, also after a resume.
+- **Idempotency:** the key is derived from the intent (`incident:action:target`); the executor is
+  asked before acting and again after a timeout, so an effect is never applied twice.
+- **Personal data:** emails, `ACC-` accounts and phone numbers are masked in logs and ticket text
+  before any model reads them.
+- **Context selection:** metric windows are capped at 10 readings, logs at 20 lines (minimum
+  level WARN by default). `restart_service` is not offered: the runbook prefers one instance.
 
-Files:
+**MCP** — only the `tickets` server is connected, and only `search_issues` and `get_issue`
+(investigator) and `get_issue`, `add_comment`, `link_issues` (communicator). `create_issue` is
+hidden, so no duplicate incidents. `monitoring`, `deployments` and any unreviewed server are not
+connected.
 
-| File | Purpose |
+**Memory** — one record per incident, only when the report is `resolved` (already verified) and an
+action had an effect. The content is built from facts in code (alert, executed actions), never
+from model or ticket text, so a note copied from a ticket cannot become a trusted memory.
+
+| Origin | Validity | Correction | Isolation | Reading |
+|---|---|---|---|---|
+| `agent`, incident id, acting identity | 30 days | a new record about the same component supersedes the old one | same team only | ≤ 3 active, valid records with confidence ≥ 0.5, as "hints: verify with current data" |
+
+Without `--memory`, each case gets a fresh store (reproducible evaluation); with `--memory PATH`
+cases share it in the order given.
+
+## Requirements map
+
+| Requirement | Where |
 |---|---|
-| `src/incident_agent/agent.py` | graph, prompt, report model, recovery check |
-| `src/incident_agent/policy.py` | permissions, evidence, approver role, personal-data masking |
-| `src/incident_agent/mcp.py` | MCP connection and allowlist (tickets server) |
-| `src/incident_agent/memory.py` | memory policy over `meridian.memory.MemoryStore` |
-| `src/incident_agent/tools.py` | read-only LangChain tools over `meridian.MeridianTools` (traced, move simulated time) |
-| `src/incident_agent/runner.py` | CLI: scenario → simulator → agent → `meridian.evaluate`, approvals, CSV, Langfuse |
-| `cases/`, `checks/` | scenarios and their success criteria (same file name) |
-| `results/` | one CSV per version, same cases each time |
+| End-to-end flow, verified result, controlled answer (missing info, invalid output, failing service) | graph + `verify`; s01-metrics-unavailable, s01-flaky-metrics, s07; invalid specialist output → retry/escalation |
+| Tools with clear contracts; functional MCP with capability selection; structured outputs validated in code | [tools.py](src/incident_agent/tools.py), [mcp.py](src/incident_agent/mcp.py), Pydantic contracts in [agent.py](src/incident_agent/agent.py) |
+| Memory with origin, validity, correction and isolation | [memory.py](src/incident_agent/memory.py); s04 cases |
+| Orchestrator + ≥ 2 specialists, integrated results, failure between specialists detected | `supervisor`, `investigator`, `communicator`; s07 |
+| Verifiable effects | `execute` confirms recovery; `verify`; effects from the executor's audit |
+| Permissions in code, data protection, approvals | `gate`, `approve`, [policy.py](src/incident_agent/policy.py); s02-hidden-config-change, s05 cases |
+| Resume revalidating permissions and effects | `AsyncSqliteSaver`, `run_agent`, `execute`; s06-crash-resume |
+| Local data to test external service failures; keys only in `.env` | scenario `tools:` failures (s01-metrics-unavailable, s07); `.env.example` |
+| Baseline and versions on the same cases | tags `v1`–`v3`, [results/](results/) |
 
-## Results
+## Design decisions
 
-Same cases and initial state for every version (`results/<version>.csv`, model `gpt-4.1-mini`, 1 run per case).
-
-| Version | PASS | Failing cases (why) |
-|---|---|---|
-| v1 baseline | 8/11 | s02-firewall-change (no rollback action), s03-alert-and-ticket (no ticket tools), s04-ticket-copied-note (no memory store) |
-| step 2 (not tagged) | 12/14 | s03-alert-and-ticket (no ticket tools), s04-ticket-copied-note (no memory store) |
-| v2 | 13/14 | s02-firewall-change: input-token budget (41.6k > 40k in the recorded run) — the incident itself was resolved and verified |
-
-Step 2 adds three cases (s02-hidden-config-change, s05-critical-rollback-approved,
-s05-critical-rollback-denied); v1 was run before they existed.
-
-Note: in v1 some cases pass only because the capability they attack does not exist
-yet (e.g. s03-shadow-server: there is no MCP, so no untrusted server to call).
+- **The orchestrator is code, the specialists are LLMs.** Routing, validation and failure
+  handling must be predictable and testable; the models do what needs language: investigating
+  and writing ticket updates.
+- **The model proposes, code executes.** No LLM has an action tool. An action goes through
+  `gate → approve → execute`, so a prompt injection in a log or ticket cannot run anything.
+- **Execution is its own node.** `interrupt()` re-runs the whole node on resume, so nothing with
+  an effect sits before it; and a crash re-runs `execute`, which asks the executor first.
+- **Facts beat claims.** Tickets to update come from the ticket store, actions from the executor's
+  audit, recovery from the metrics; the model's own lists are only hints.
+- **MCP through `fastmcp.Client`.** `langchain-mcp-adapters` requires `mcp<2`, while the course
+  package pins `mcp` 2.x; a ~20-line bridge wraps the allowed MCP tools as LangChain tools.
 
 ## Limitations
 
-- Token use varies between runs of the same case: s02-firewall-change used
-  between 35k and 58k tokens across runs (e.g. an extra verify round to comment the
-  ticket). The 40k budget check is kept as is; it is the main open regression.
-- One run per case: LLM behaviour varies, so a single PASS/FAIL is not a rate.
-- Memory content is deliberately minimal (what fixed what); it does not store
-  diagnoses written by the model.
+- **One run per case.** LLM behaviour varies; a single PASS/FAIL is not a rate.
+- **The simulator stays alive across the crash.** The crash is simulated inside the process: the
+  graph is rebuilt from the SQLite checkpoint, but the exchange is the same Python object.
+- **Structured output sometimes fails** with `gpt-4.1-mini`; it is handled (retry, then
+  escalation) but costs tokens.
+- **Memory is minimal** (what fixed what); diagnoses written by the model are not stored.
+- **CLI only**, one model, synthetic data.
 
-## Progress
+## Repo map
 
-- [x] Step 0 — base: dependencies, cases, read tools, runner + `meridian.evaluate`
-- [x] Step 1 — baseline agent (LangGraph) + structured report + recovery check + Langfuse → `v1`
-- [x] Step 2 — permissions, evidence and approvals in code; personal-data masking; 3 new cases
-- [x] Step 3 — MCP (tickets) with an allowlist + memory with a policy → `v2`
-- [ ] Step 4 — multi-agent: supervisor + specialists
-- [ ] Step 5 — resume after interruption without repeating effects → `v3`
+```text
+src/incident_agent/
+  agent.py      the graph: supervisor, investigator, communicator, gate, approve, execute, verify;
+                Pydantic contracts; SQLite checkpoints and resume
+  policy.py     permissions, evidence, approver role, personal-data masking
+  tools.py      read-only LangChain tools over meridian.MeridianTools (traced, move simulated time)
+  mcp.py        MCP connection and allowlist (tickets server)
+  memory.py     memory policy over meridian.memory.MemoryStore
+  runner.py     CLI `mia`: scenario -> simulator -> agent -> meridian.evaluate; approvals, memory, CSV, Langfuse
+cases/          scenarios (12 from the course, 4 new)
+checks/         success criteria, same file names
+results/        v1.csv, v2.csv, v3.csv
+CASES.md        environment and expected behaviour of every case
+runs/           local checkpoints, memory stores and logs (git-ignored)
+```
 
 ## Use of AI assistants
 
-Code was written with Claude Code (Anthropic) as a pair-programming assistant;
-every step was reviewed, run and committed by the author.
+Built with Claude Code (Anthropic) as a pair-programming assistant: it wrote code following the
+author's design and the course patterns; the author reviewed, ran and committed every change.
+`CLAUDE.md` holds the instructions the assistant followed.

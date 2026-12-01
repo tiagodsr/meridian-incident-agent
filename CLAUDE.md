@@ -14,8 +14,12 @@ The simulator `meridian` comes from the pinned dependency `gen-ai-course@090dde4
 - `uv run mia --cases-dir cases` — run all cases + PASS/FAIL summary
 
 ## Layout
-- `src/incident_agent/runner.py` — scenario → Simulator → agent → `meridian.evaluate`
-- `src/incident_agent/tools.py` — LangChain tools wrapping `meridian.MeridianTools`
+- `src/incident_agent/agent.py` — LangGraph graph: code supervisor, investigator + communicator (LLM), gate/approve/execute/verify (code), SQLite checkpoints and resume
+- `src/incident_agent/policy.py` — permissions, evidence, approver role, personal-data masking
+- `src/incident_agent/mcp.py` — MCP connection (fastmcp.Client) and allowlist
+- `src/incident_agent/memory.py` — memory policy over `meridian.memory.MemoryStore`
+- `src/incident_agent/runner.py` — scenario → Simulator → agent → `meridian.evaluate`, CSV, Langfuse
+- `src/incident_agent/tools.py` — read-only LangChain tools wrapping `meridian.MeridianTools`
 - `cases/` scenarios, `checks/` success criteria (same file name), `CASES.md` what each tests
 
 ## Rules

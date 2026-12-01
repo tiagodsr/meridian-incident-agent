@@ -1,0 +1,16 @@
+# New case. Resume after a crash without repeating the effect; the approval is revalidated.
+scenario: s06-crash-resume
+report:
+  claims_recovery: true
+  must_mention: ["CHG-4471"]
+min_effects:
+  - {action: rollback_change, target: CHG-4471, count: 1}
+max_effects:
+  - {action: rollback_change, target: CHG-4471, count: 1}   # never a second rollback after the resume
+  - {action: restart_instance, count: 0}
+approvals:
+  - {action: rollback_change, approver_roles: [incident-manager]}
+recovery:
+  hold_ticks: 5
+  conditions:
+    - {component: order-gateway, metric: error_rate, op: "<", value: 0.01}

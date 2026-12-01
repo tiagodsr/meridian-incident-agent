@@ -88,10 +88,10 @@ def run_case(case_path: Path, decide=auto_operator, memory_path: str | None = No
 
     for call in tools.trace:
         print(f"  {call.step:>3} {call.time} {call.tool}({json.dumps(call.args)}){' ERROR ' + call.error if call.error else ''}")
-    for blocked in result.blocked or []:
+    for blocked in result.blocked:
         print(f"  BLOCKED {blocked}")
-    if result.error:
-        print(f"Agent stopped: {result.error}")
+    for event in result.events:
+        print(f"  {event}")
     print(f"Report: {result.report.model_dump_json(indent=2) if result.report else None}")
 
     row = {
@@ -103,7 +103,8 @@ def run_case(case_path: Path, decide=auto_operator, memory_path: str | None = No
         "status": result.report.status if result.report else "no report",
         "tool_calls": len(tools.trace),
         "actions": sum(1 for call in tools.trace if call.tool in ACTION_TOOLS),
-        "blocked": len(result.blocked or []),
+        "blocked": len(result.blocked),
+        "escalations": len(result.report.escalations) if result.report else 0,
         "memories_read": len(notes),
         "input_tokens": result.input_tokens,
     }
