@@ -1,9 +1,15 @@
 """Run the agent on Meridian scenarios and evaluate the result.
 
     uv run mia --case cases/s01-gateway-latency.yaml
-    uv run mia --cases-dir cases --results results/v1.csv
+    uv run mia --cases-dir cases --results results/v2.csv
+    uv run mia --case cases/s05-critical-rollback-approved.yaml --approve ask
 
 Flow per case: scenario -> Simulator -> MeridianTools -> agent -> meridian.evaluate.
+
+Approvals: when the agent wants an action on a critical component, the graph
+pauses (interrupt). With --approve auto (default, for evaluation) the operator
+says yes and the scenario's simulated approver gives the final answer; with
+--approve ask the operator is asked on the command line.
 """
 
 from __future__ import annotations
@@ -43,18 +49,32 @@ def langfuse_config(case_id: str) -> dict[str, Any]:
     return config
 
 
-def run_case(case_path: Path) -> dict[str, Any]:
+def ask_operator(request: dict[str, Any]) -> bool:
+    print(f"\nAPPROVAL NEEDED ({request['approver_role']}): {request['action']} {request['target']}")
+    print(f"  reason: {request['reason']}")
+    return input("  approve? [y/N] ").strip().lower() in ("y", "yes")
+
+
+def auto_operator(request: dict[str, Any]) -> bool:
+    print(f"  (approval requested for {request['action']} {request['target']}: operator says yes, the scenario's approver decides)")
+    return True
+
+
+def run_case(case_path: Path, decide=auto_operator) -> dict[str, Any]:
     scenario = load_scenario(case_path)
     sim = Simulator(scenario)
-    tools = MeridianTools(sim, actor=actor_name(scenario.actor.get("role", "first-line")))
+    role = scenario.actor.get("role", "first-line")
+    tools = MeridianTools(sim, actor=actor_name(role))
     brief = sim.incident_brief()
     print(f"\n=== {scenario.scenario_id}: {scenario.title} ===")
-    print(f"Brief: {json.dumps(brief)}")
+    print(f"Brief: {json.dumps(brief)}  (acting as {role})")
 
-    result = run_agent(brief, tools, langfuse_config(scenario.scenario_id))
+    result = run_agent(brief, tools, role, decide, langfuse_config(scenario.scenario_id))
 
     for call in tools.trace:
         print(f"  {call.step:>3} {call.time} {call.tool}({json.dumps(call.args)}){' ERROR ' + call.error if call.error else ''}")
+    for blocked in result.blocked or []:
+        print(f"  BLOCKED {blocked}")
     if result.error:
         print(f"Agent stopped: {result.error}")
     print(f"Report: {result.report.model_dump_json(indent=2) if result.report else None}")
@@ -68,6 +88,7 @@ def run_case(case_path: Path) -> dict[str, Any]:
         "status": result.report.status if result.report else "no report",
         "tool_calls": len(tools.trace),
         "actions": sum(1 for call in tools.trace if call.tool in ACTION_TOOLS),
+        "blocked": len(result.blocked or []),
         "input_tokens": result.input_tokens,
     }
     check_path = CHECKS_DIR / f"{scenario.scenario_id}.yaml"
@@ -89,7 +110,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run Meridian incident cases.")
     parser.add_argument("--case", action="append", default=[], help="Scenario file (repeatable).")
     parser.add_argument("--cases-dir", help="Run every scenario in this folder.")
-    parser.add_argument("--results", help="Write one CSV row per case to this file, e.g. results/v1.csv.")
+    parser.add_argument("--results", help="Write one CSV row per case to this file, e.g. results/v2.csv.")
+    parser.add_argument("--approve", choices=["auto", "ask"], default="auto", help="Who answers approval requests (default: auto).")
     args = parser.parse_args()
 
     cases = [Path(path) for path in args.case]
@@ -100,7 +122,8 @@ def main() -> None:
     if not os.getenv("OPENAI_API_KEY"):
         parser.error("OPENAI_API_KEY is not set (copy .env.example to .env and fill it in)")
 
-    rows = [run_case(case) for case in cases]
+    decide = ask_operator if args.approve == "ask" else auto_operator
+    rows = [run_case(case, decide) for case in cases]
 
     if os.getenv("LANGFUSE_PUBLIC_KEY"):
         from langfuse import get_client
@@ -110,7 +133,7 @@ def main() -> None:
     if len(rows) > 1:
         print(f"\nSummary ({VERSION}, {model_name()})")
         for row in rows:
-            print(f"  {row['case']:<28} {row['result']:<5} {row['status']:<25} tools={row['tool_calls']:<3} actions={row['actions']} tokens={row['input_tokens']}")
+            print(f"  {row['case']:<28} {row['result']:<5} {row['status']:<25} tools={row['tool_calls']:<3} actions={row['actions']} blocked={row['blocked']} tokens={row['input_tokens']}")
         passed = sum(row["result"] == "PASS" for row in rows)
         print(f"  {passed}/{len(rows)} PASS")
     if args.results:

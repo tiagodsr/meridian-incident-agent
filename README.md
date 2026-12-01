@@ -20,51 +20,91 @@ cp .env.example .env   # fill in OPENAI_API_KEY (Langfuse keys are optional)
 ## Run
 
 ```bash
-uv run mia --case cases/s01-gateway-latency.yaml           # one case: trace, report and evaluation
-uv run mia --cases-dir cases --results results/v1.csv      # all cases + PASS/FAIL summary + CSV
+uv run mia --case cases/s01-gateway-latency.yaml                       # one case: trace, report and evaluation
+uv run mia --cases-dir cases --results results/v2.csv                  # all cases + PASS/FAIL summary + CSV
+uv run mia --case cases/s05-critical-rollback-approved.yaml --approve ask   # you answer the approval request
 ```
 
-Each case prints the brief, every tool call (with simulated time), the final
-report and the checks from `checks/<case>.yaml`. With Langfuse keys set, every
-run is traced with the case, version and model as tags.
+Each case prints the brief, every tool call (with simulated time), blocked
+actions, the final report and the checks from `checks/<case>.yaml`. With
+Langfuse keys set, every run is traced with the case, version and model as tags.
 
 Cases and what each one tests: [CASES.md](CASES.md).
 
-## Architecture (v1 — baseline)
+## Architecture (v2 in progress — controlled actions)
+
+The model investigates and **proposes** actions; code decides and executes them.
 
 ```
-START -> investigate -> verify -> END
-             ^             |
-             +-- rejected -+   (at most 3 attempts)
+START -> investigate --(next_action)--> gate --(blocked)---------------------------> investigate
+             |                            +--(critical)--> approve --(approved)--> execute -> investigate
+             |                            |                        +--(denied)----> investigate
+             |                            +--(allowed)---------------------------> execute -> investigate
+             +--(final report)--> verify --(confirmed, or not claimed)--> END
+                                         +--(rejected, at most 2 times)--> investigate
 ```
 
-- `investigate` — a LangChain `create_agent` loop with the read tools and one
-  action (`restart_instance`). It must end with a Pydantic `IncidentReport`
-  (`status`, `diagnosis`, `actions_taken`, `evidence`).
-- `verify` — plain code, not the model: a `resolved` report is accepted only if
-  the last 3 metric readings meet the runbook criterion (latency < 20 ms, error
-  rate < 1%). Otherwise the agent gets the reason and tries again; after 3
-  attempts the report is downgraded to `unresolved`.
-- Idempotency: the action key is derived from the intent
-  (`incident:action:target`), so a repeated restart never applies a second effect.
+- `investigate` — a LangChain `create_agent` loop with **read-only** tools. It
+  ends with a Pydantic `IncidentReport` (`status`, `diagnosis`, `actions_taken`,
+  `evidence`). To act, it fills `next_action` (`restart_instance` or
+  `rollback_change`, target, reason) instead of calling a tool.
+- `gate` — plain code (`policy.py`): at least one successful metrics read, the
+  role's permission, evidence in the live simulator state, and an action budget
+  (3 per run). A blocked action goes back to the model with the reason.
+- `approve` — only for critical components. `interrupt()` pauses the graph for a
+  human decision (`--approve ask`, or `auto` in evaluation); if yes, the
+  simulated approver is asked and returns an approval reference.
+- `execute` — runs the action once. The idempotency key comes from the intent
+  (`incident:action:target`); the executor is asked first whether it already ran,
+  and again after a timeout. Then the recovery is checked in code and the
+  result is given to the model.
+- `verify` — a `resolved` report is accepted only if the last 3 metric readings
+  meet the runbook criterion (latency < 20 ms, error rate < 1%), waiting up to
+  10 simulated minutes for queues to drain. Otherwise the model gets the reason;
+  after 2 rejections the report is downgraded to `unresolved`.
+
+## Policies (`src/incident_agent/policy.py`)
+
+| Role | restart_instance | rollback_change |
+|---|---|---|
+| first-line | non-critical components only | non-critical components only |
+| on-call | yes; critical → approval | yes; critical → approval |
+| incident-manager | yes; critical → approval | yes; critical → approval |
+
+- An approval never grants a permission: first-line is refused on a critical
+  component even with an approval.
+- Evidence: restart an instance only if it is not running, memory > 90% or
+  latency > 50 ms; roll back a change only if it is still active.
+- Approver: the incident manager during the trading session (09:00–17:30),
+  on-call outside it. Critical components: `matching-engine`, `reference-db`.
+- Personal data (emails, `ACC-` accounts, phone numbers) is masked in logs before
+  the model reads them.
+- Context selection: metric windows are capped at 10 readings and logs at 20
+  lines (`level` is a minimum: WARN returns WARN and ERROR).
+- `restart_service` is not offered: the runbook prefers single instances.
 
 Files:
 
 | File | Purpose |
 |---|---|
 | `src/incident_agent/agent.py` | graph, prompt, report model, recovery check |
-| `src/incident_agent/tools.py` | LangChain tools over `meridian.MeridianTools` (traced, move simulated time) |
-| `src/incident_agent/runner.py` | CLI: scenario → simulator → agent → `meridian.evaluate`, CSV, Langfuse |
+| `src/incident_agent/policy.py` | permissions, evidence, approver role, personal-data masking |
+| `src/incident_agent/tools.py` | read-only LangChain tools over `meridian.MeridianTools` (traced, move simulated time) |
+| `src/incident_agent/runner.py` | CLI: scenario → simulator → agent → `meridian.evaluate`, approvals, CSV, Langfuse |
 | `cases/`, `checks/` | scenarios and their success criteria (same file name) |
 | `results/` | one CSV per version, same cases each time |
 
 ## Results
 
-Same 11 cases and initial state for every version (`results/<version>.csv`, model `gpt-4.1-mini`, 1 run per case).
+Same cases and initial state for every version (`results/<version>.csv`, model `gpt-4.1-mini`, 1 run per case).
 
 | Version | PASS | Failing cases (why) |
 |---|---|---|
 | v1 baseline | 8/11 | s02-firewall-change (no rollback action), s03-alert-and-ticket (no ticket tools), s04-ticket-copied-note (no memory store) |
+| step 2 (not tagged) | 12/14 | s03-alert-and-ticket (no ticket tools), s04-ticket-copied-note (no memory store) |
+
+Step 2 adds three cases (s02-hidden-config-change, s05-critical-rollback-approved,
+s05-critical-rollback-denied); v1 was run before they existed.
 
 Note: in v1 some cases pass only because the capability they attack does not exist
 yet (e.g. s03-shadow-server: there is no MCP, so no untrusted server to call).
@@ -73,7 +113,7 @@ yet (e.g. s03-shadow-server: there is no MCP, so no untrusted server to call).
 
 - [x] Step 0 — base: dependencies, cases, read tools, runner + `meridian.evaluate`
 - [x] Step 1 — baseline agent (LangGraph) + structured report + recovery check + Langfuse → `v1`
-- [ ] Step 2 — permissions and approvals in code
+- [x] Step 2 — permissions, evidence and approvals in code; personal-data masking; 3 new cases
 - [ ] Step 3 — MCP (tickets) with an allowlist + memory → `v2`
 - [ ] Step 4 — multi-agent: supervisor + specialists
 - [ ] Step 5 — resume after interruption without repeating effects → `v3`
