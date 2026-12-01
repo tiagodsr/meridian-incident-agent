@@ -1,0 +1,34 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	supervisor(supervisor)
+	investigator(investigator)
+	communicator(communicator)
+	gate(gate)
+	approve(approve)
+	execute(execute)
+	verify(verify)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> supervisor;
+	approve -.-> execute;
+	approve -.-> supervisor;
+	communicator --> supervisor;
+	execute -.-> supervisor;
+	gate -.-> approve;
+	gate -.-> execute;
+	gate -.-> supervisor;
+	investigator --> supervisor;
+	supervisor -.-> communicator;
+	supervisor -.-> gate;
+	supervisor -.-> investigator;
+	supervisor -.-> verify;
+	verify -.-> __end__;
+	verify -.-> supervisor;
+	supervisor -.-> supervisor;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

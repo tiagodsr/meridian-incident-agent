@@ -45,24 +45,45 @@ everything in `src/` and the new cases are this project.
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    START([alert]) --> S{{supervisor<br/>code}}
-    S -->|no findings| I[investigator<br/>LLM]
-    I -->|Findings| S
-    S -->|next_action| G[gate<br/>code]
-    G -->|blocked| S
-    G -->|critical target| A[approve<br/>interrupt: human]
-    G -->|allowed| E[execute<br/>code]
-    A -->|approved| E
-    A -->|denied| S
-    E -->|result + recovery check| S
-    S -->|tickets to update| C[communicator<br/>LLM]
-    C -->|TicketUpdate| S
-    S -->|done| V[verify<br/>code]
-    V -->|not recovered: retry| S
-    V --> END([IncidentReport])
-```
+One LangGraph `StateGraph`. The picture below is drawn by LangGraph itself from the compiled
+graph (`uv run python -m incident_agent.draw_graph` regenerates it), so it always matches the code.
+
+![Agent graph](docs/graph.png)
+
+How to read it:
+
+- **`supervisor` is the hub** (code). Every other node reports back to it, and it decides what
+  runs next: `investigator` → (`gate` → `approve` → `execute`, only when an action is proposed)
+  → `communicator` → `verify`.
+- **Solid arrows** are fixed edges (a specialist always reports to the supervisor). **Dotted
+  arrows** are decided at runtime by the node itself (`Command(goto=...)`): e.g. `gate` goes to
+  `approve` only for a critical target, to `execute` otherwise, or back to `supervisor` when the
+  action is blocked. The loop on `supervisor` is an escalation it records before routing again.
+- **LLM nodes:** `investigator`, `communicator`. **Code nodes:** `supervisor`, `gate`, `execute`,
+  `verify`. **Human:** `approve` pauses the graph with `interrupt()`.
+
+How one incident goes through the graph (example: `s05-critical-rollback-approved`):
+
+1. **Investigate.** The supervisor sends the brief (and any memory notes) to the investigator. It
+   reads alerts, metrics, changes, logs and tickets, finds that change CHG-4471 on `reference-db`
+   rejects connections, and returns `Findings` with `next_action = rollback_change CHG-4471`.
+2. **Control the action.** The supervisor sends the proposal to the gate. The role (on-call) may
+   roll back, the change is active and metrics were read, so it passes; `reference-db` is critical,
+   so `approve` pauses the graph (`interrupt()`) for the operator and then asks the
+   incident manager. With approval `APR-001`, `execute` revalidates it, asks the executor whether
+   this intent already ran, rolls back once and waits until the metrics confirm recovery. The
+   result goes back to the supervisor, which sends it to the investigator to conclude.
+   A blocked or denied action also goes back, with the reason, and is never retried.
+3. **Update tickets.** The supervisor looks up the open incident tickets in the ticket store and
+   hands them to the communicator, which comments on them. The supervisor checks the comments in
+   the store; if they are missing it retries once, then escalates.
+4. **Conclude.** `verify` accepts `resolved` only if 3 metric readings meet the runbook criterion
+   (otherwise the investigator is asked again, at most twice) and builds the `IncidentReport`:
+   diagnosis and evidence from the investigator, actions from the executor's audit, tickets and
+   escalations from the supervisor.
+
+Every step is checkpointed in SQLite: if the process dies (s06), a new graph resumes from the last
+checkpoint and `execute` finds the rollback already applied instead of repeating it.
 
 | Node | Who decides | Tools | Contract / output |
 |---|---|---|---|
@@ -237,10 +258,12 @@ src/incident_agent/
   mcp.py        MCP connection and allowlist (tickets server)
   memory.py     memory policy over meridian.memory.MemoryStore
   runner.py     CLI `mia`: scenario -> simulator -> agent -> meridian.evaluate; approvals, memory, CSV, Langfuse
+  draw_graph.py draws the compiled graph to docs/graph.png (and docs/graph.mmd)
 cases/          scenarios (12 from the course, 4 new)
 checks/         success criteria, same file names
 results/        v1.csv, v2.csv, v3.csv
 CASES.md        environment and expected behaviour of every case
+docs/           graph.png, the graph as drawn by LangGraph
 runs/           local checkpoints, memory stores and logs (git-ignored)
 ```
 
